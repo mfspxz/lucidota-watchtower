@@ -1,0 +1,17 @@
+[Unit]
+Description=OPERATION WATCHTOWER — live engineering operations telemetry (The Cute City Shitty Today!)
+Documentation=file:///home/hatch/workspace/watchtower/README.md
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/home/hatch/workspace/watchtower/target/release/watchtower
+WorkingDirectory=/home/hatch/workspace/watchtower
+Environment=HOME=/home/hatch
+Restart=always
+RestartSec=2
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

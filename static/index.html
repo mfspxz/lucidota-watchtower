@@ -1,0 +1,482 @@
+<!DOCTYPE html>
+<html lang="en-CA">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Cute City Shitty Today! — Watchtower Live Edition</title>
+<style>
+:root{
+  --paper:#f6f3ec; --paper-2:#efe9dc; --ink:#1c1a16; --ink-soft:#4c463c;
+  --line:#d8d0bf; --mist:#525a66; --mist-bg:#e4e7ec;
+  --open:#1e7a46; --open-bg:#e2f2e6; --rumour:#7a560c; --rumour-bg:#f7ecd2;
+  --lab:#5b4bc4; --lab-bg:#e9e6fb; --beta:#0f6f8f; --beta-bg:#e0f1f7;
+  --accent:#a83a18; --accent-bg:#f9e3dc;
+  --serif: ui-serif, Georgia, "Times New Roman", serif;
+  --sans: ui-sans-system, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;background:var(--paper-2);color:var(--ink);font-family:var(--sans)}
+.paper{max-width:1560px;margin:0 auto;background:var(--paper);padding:18px 22px 40px;box-shadow:0 0 24px rgba(28,26,22,.12)}
+/* ---------- masthead ---------- */
+.kicker{text-align:center;font-size:11px;letter-spacing:.14em;color:var(--ink-soft);text-transform:uppercase}
+.masthead{font-family:var(--serif);font-weight:700;text-align:center;font-size:clamp(34px,6.2vw,84px);line-height:1.02;margin:6px 0 4px}
+.rule3{border-top:3px solid var(--ink);margin-top:8px}
+.rule1{border-top:1px solid var(--ink);margin-top:3px}
+.tagline{text-align:center;font-size:11.5px;letter-spacing:.12em;color:var(--mist);text-transform:uppercase;padding:6px 0 2px}
+/* ---------- status strip: every light wired to a real signal ---------- */
+.strip{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 4px}
+.cell{flex:1 1 130px;background:var(--paper-2);border:1px solid var(--line);padding:7px 10px;min-width:120px}
+.cell .k{font-size:10px;letter-spacing:.1em;color:var(--ink-soft);text-transform:uppercase}
+.cell .v{font-family:var(--serif);font-size:19px;font-weight:700;margin-top:1px}
+.cell .v small{font-size:11px;color:var(--mist);font-weight:400}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--mist);vertical-align:baseline;margin-right:5px}
+.dot.live{background:var(--open)} .dot.dead{background:var(--accent)}
+#discBanner{display:none;background:var(--accent);color:#fff;text-align:center;font-weight:700;letter-spacing:.08em;padding:9px 6px;margin:10px 0;font-size:14px}
+#discBanner.on{display:block}
+#alarmBanner{display:none;background:var(--rumour-bg);border:1px solid var(--rumour);color:var(--rumour);padding:8px 10px;margin:8px 0;font-size:13px}
+#alarmBanner.on{display:block}
+#tokenGate{display:none;border:1px dashed var(--accent);background:var(--accent-bg);padding:10px;margin:10px 0;font-size:13px}
+#tokenGate.on{display:block}
+#tokenGate input{width:min(420px,70%);padding:5px;font-family:var(--mono)}
+#tokenGate button{padding:5px 12px;font-family:var(--sans);cursor:pointer}
+/* ---------- layout: desktop unfolded broadsheet ---------- */
+.spread{display:grid;grid-template-columns:1fr 1fr 1fr;gap:22px;margin-top:14px}
+.colhead{font-family:var(--serif);font-weight:700;font-size:19px;border-bottom:2px solid var(--ink);padding-bottom:4px;margin:0 0 10px}
+.colhead small{font-family:var(--sans);font-weight:400;font-size:11px;color:var(--mist);letter-spacing:.06em}
+.pane{border:1px solid var(--line);background:#fffdf8;padding:8px 10px;height:430px;overflow-y:auto;position:relative;font-size:12.5px}
+.pane.tall{height:520px}
+.pane h4{margin:2px 0 8px;font-family:var(--serif);font-size:15px}
+.newbtn{display:none;position:sticky;bottom:6px;float:right;background:var(--ink);color:var(--paper);border:none;padding:4px 10px;font-size:11px;cursor:pointer;border-radius:10px}
+.newbtn.on{display:block}
+.stalechip{display:none;font-size:10px;font-weight:700;color:#fff;background:var(--accent);padding:1px 6px;border-radius:3px;margin-left:6px;vertical-align:middle}
+.stalechip.on{display:inline-block}
+/* blog */
+.blogitem{border-bottom:1px solid var(--line);padding:7px 0}
+.blogitem pre{white-space:pre-wrap;font-family:var(--serif);font-size:12.5px;margin:0;color:var(--ink)}
+/* ledger & console & wire */
+.lrow{font-family:var(--mono);font-size:11.5px;padding:3px 0;border-bottom:1px dotted var(--line);word-break:break-word}
+.lrow .k{color:var(--lab);font-weight:700}
+.lrow .src{color:var(--mist)}
+.crow{font-family:var(--mono);font-size:11px;white-space:pre-wrap;word-break:break-word;padding:2px 0;border-bottom:1px dotted var(--line)}
+.crow .f{color:var(--beta);font-size:10px}
+.wrow{font-family:var(--mono);font-size:11px;padding:3px 0;border-bottom:1px dotted var(--line);word-break:break-word}
+.wrow .id{color:var(--mist)} .wrow .k{font-weight:700;color:var(--ink)}
+.wrow.alarm{color:var(--accent);font-weight:700}
+/* Muse box */
+.claudebox{border:2px solid var(--accent);background:#fffdf8;padding:10px 12px;margin-top:12px}
+.claudebox h3{font-family:var(--serif);margin:0 0 4px;color:var(--accent);font-size:17px}
+.claudebox .doing{font-family:var(--serif);font-size:13px;white-space:pre-wrap}
+/* agents */
+#agentsWrap{margin-top:26px}
+.agentgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:14px}
+.acard{border:1px solid var(--line);background:var(--paper-2);padding:10px 12px}
+.acard h3{font-family:var(--serif);margin:0 0 2px;font-size:16px;word-break:break-all}
+.chip{display:inline-block;font-size:10px;font-weight:700;letter-spacing:.05em;padding:2px 7px;border-radius:3px;background:var(--mist-bg);color:var(--mist)}
+.chip.running,.chip.created,.chip.assigned{background:var(--open-bg);color:var(--open)}
+.chip.blocked,.chip.failed{background:var(--accent-bg);color:var(--accent)}
+.chip.uninstrumented,.chip.observed{background:var(--rumour-bg);color:var(--rumour)}
+.chip.preview{background:var(--rumour-bg);color:var(--rumour)}
+.chip.fullp{background:var(--open-bg);color:var(--open)}
+.acard .meta{font-size:11.5px;color:var(--ink-soft);margin:5px 0}
+.acard details{margin-top:6px}
+.acard summary{cursor:pointer;font-size:12px;font-weight:700;color:var(--beta)}
+.acard pre{white-space:pre-wrap;word-break:break-word;font-family:var(--mono);font-size:11px;background:#fffdf8;border:1px solid var(--line);padding:8px;max-height:340px;overflow-y:auto}
+.acard .evlist{font-family:var(--mono);font-size:10.5px;max-height:260px;overflow-y:auto;border-top:1px dotted var(--line);margin-top:6px;padding-top:4px}
+.gaps{font-size:12px}
+.gaps li{margin:2px 0;font-family:var(--mono);font-size:11px;word-break:break-all}
+/* editions */
+.editionbar{border:1px solid var(--line);background:var(--paper-2);padding:8px 10px;margin-top:12px;font-size:12.5px}
+.editionbar input{width:90px;font-family:var(--mono);padding:3px}
+.editionbar button{padding:4px 10px;cursor:pointer}
+#editionBanner{display:none;background:var(--lab-bg);border:1px solid var(--lab);color:var(--lab);padding:6px 10px;font-size:12.5px;margin-top:8px}
+#editionBanner.on{display:block}
+.footline{text-align:center;color:var(--ink-soft);font-size:11.5px;margin-top:28px;border-top:1px solid var(--line);padding-top:10px}
+/* page nav (phone) */
+#pagenav{display:none;position:sticky;bottom:0;background:var(--paper);border-top:2px solid var(--ink);padding:8px 6px;text-align:center;z-index:5}
+#pagenav button{font-family:var(--serif);font-size:15px;padding:5px 14px;cursor:pointer;background:var(--paper-2);border:1px solid var(--ink)}
+#pagenav .lbl{font-size:12px;letter-spacing:.08em;margin:0 8px}
+/* ---------- phone: paginated newspaper ---------- */
+@media (max-width:899px){
+  .paper{padding:12px 12px 18px}
+  .spread{display:block}
+  .spread > section{margin-bottom:20px}
+  .pane{height:52vh}
+  body[data-page="0"] #sec-record, body[data-page="0"] #sec-wire, body[data-page="0"] #agentsWrap{display:none}
+  body[data-page="1"] #sec-front, body[data-page="1"] #sec-wire, body[data-page="1"] #agentsWrap{display:none}
+  body[data-page="2"] #sec-front, body[data-page="2"] #sec-record, body[data-page="2"] #agentsWrap{display:none}
+  body[data-page="agents"] #sec-front, body[data-page="agents"] #sec-record, body[data-page="agents"] #sec-wire{display:none}
+  .agentgrid{grid-template-columns:1fr}
+  .agentpage{display:none}
+  .agentpage.active{display:block}
+  #pagenav{display:block}
+}
+</style>
+</head>
+<body data-page="0">
+<div class="paper">
+  <div class="kicker">Vol. I — No. 1 · Watchtower Telemetry Edition · Cute City · Price: Zero Inference</div>
+  <div class="masthead">The Cute City Shitty Today!</div>
+  <div class="rule3"></div><div class="rule1"></div>
+  <div class="tagline">Every agent · every task · every prompt · every result — as it happens, or it says UNKNOWN</div>
+
+  <div id="discBanner">⚠ DISCONNECTED — SHOWING LAST KNOWN EDITION · RECORDING CONTINUES SERVER-SIDE</div>
+  <div id="alarmBanner"></div>
+  <div id="tokenGate">🔒 This edition is authenticated. Paste the Watchtower token:
+    <input id="tokenInput" type="password" autocomplete="off"> <button id="tokenBtn">Open the paper</button>
+  </div>
+
+  <div class="strip" id="strip">
+    <div class="cell"><div class="k">Stream</div><div class="v"><span class="dot" id="connDot"></span><span id="connTxt">CONNECTING</span></div></div>
+    <div class="cell"><div class="k">Coverage</div><div class="v" id="covV">—</div></div>
+    <div class="cell"><div class="k">Events (durable)</div><div class="v" id="evV">—</div></div>
+    <div class="cell"><div class="k">Tests ✓ / ✗</div><div class="v" id="testV">—</div></div>
+    <div class="cell"><div class="k">Tokens · Cost</div><div class="v" id="tokV">—</div></div>
+    <div class="cell"><div class="k">Wire latency p95</div><div class="v" id="latV">—</div></div>
+    <div class="cell"><div class="k">Queue · Watchtower</div><div class="v" id="selfV">—</div></div>
+    <div class="cell"><div class="k">Last wire</div><div class="v" id="lastV">—</div></div>
+  </div>
+
+  <div class="spread">
+    <section id="sec-front">
+      <h2 class="colhead">The Blog <small>FRONT PAGE — STREAMED FROM BLOG.MD</small><span class="stalechip" data-stale>STALE</span></h2>
+      <div class="pane tall" id="blogPane"><button class="newbtn">↓ new</button></div>
+      <div class="claudebox">
+        <h3>CLAUDE — THE EDITOR</h3>
+        <div class="meta" id="claudeMeta" style="font-size:11.5px;color:var(--ink-soft)">Awaiting the wire…</div>
+        <div class="doing" id="claudeDoing">The latest dispatch will appear here as it is filed.</div>
+        <div style="font-size:11px;color:var(--rumour);margin-top:6px">⚠ Telemetry note: the orchestrator's own operator instructions are not an instrumented event source; its work is observed through the blog, the ledger, and the lanes it dispatches. Stated, not hidden.</div>
+      </div>
+      <h2 class="colhead" style="margin-top:18px">Telemetry Gaps <small>NAMED, NEVER HIDDEN</small></h2>
+      <div id="covDetail" class="gaps">—</div>
+      <ul class="gaps" id="gapList"></ul>
+    </section>
+
+    <section id="sec-record">
+      <h2 class="colhead">The Ledger <small>DURABLE EVIDENCE — APPEND-ONLY</small><span class="stalechip" data-stale>STALE</span></h2>
+      <div class="pane" id="ledgerPane"><button class="newbtn">↓ new</button></div>
+      <h2 class="colhead" style="margin-top:16px">The Console Tails <small>EXEC LOGS — READ-ONLY</small><span class="stalechip" data-stale>STALE</span></h2>
+      <div class="pane" id="consolePane"><button class="newbtn">↓ new</button></div>
+    </section>
+
+    <section id="sec-wire">
+      <h2 class="colhead">The Live Wire <small>ONE CANONICAL SSE STREAM</small><span class="stalechip" data-stale>STALE</span></h2>
+      <div class="pane tall" id="wirePane"><button class="newbtn">↓ new</button></div>
+      <div class="editionbar">
+        <b>Historical editions:</b> events from <input id="edFrom" type="number" min="0"> to <input id="edTo" type="number" min="0">
+        <button id="edBtn">Read edition</button> <button id="edLiveBtn" style="display:none">Return to live</button>
+        <div id="editionBanner"></div>
+      </div>
+      <h2 class="colhead" style="margin-top:16px">Stop Press <small>BLOCKED &amp; FAILED</small></h2>
+      <div id="stopPress" class="gaps">Nothing on the stop list. (This box is driven by agent state, not by hope.)</div>
+    </section>
+  </div>
+
+  <section id="agentsWrap">
+    <h2 class="colhead">The Agents <small>FULL PROMPTS, VERBATIM — ROSTER IS A PROJECTION OF THE STREAM; EXPANDS AS AGENTS LAUNCH</small></h2>
+    <div id="agentsRoot"></div>
+  </section>
+
+  <div class="footline">The Cute City Shitty Today! is the presentation layer. Watchtower is the infrastructure: SQLite WAL journal → SSE → this page. If it isn't measured, it says UNKNOWN. If the stream dies, this page says DISCONNECTED — never falsely LIVE.</div>
+</div>
+
+<nav id="pagenav">
+  <button id="pgPrev">← Prev</button><span class="lbl" id="pgLbl">PAGE 1</span><button id="pgNext">Next →</button>
+</nav>
+
+<script>
+"use strict";
+/* ============ token ============ */
+const qs = new URLSearchParams(location.search);
+let TOKEN = qs.get('token') || sessionStorage.getItem('wt_token') || '';
+function setToken(t){
+  TOKEN = t; sessionStorage.setItem('wt_token', t);
+  document.cookie = 'wt_token=' + t + '; path=/; SameSite=Lax';
+  document.getElementById('tokenGate').classList.remove('on');
+}
+if (qs.get('token')) setToken(TOKEN);
+const authHeaders = () => TOKEN ? {'Authorization':'Bearer '+TOKEN} : {};
+const withTok = u => TOKEN ? u + (u.includes('?')?'&':'?') + 'token=' + encodeURIComponent(TOKEN) : u;
+
+/* ============ state ============ */
+let lastId = 0, connected = false, lastEventAt = 0, editionMode = false;
+let state = null, openCards = new Set(), phonePage = 0, agentPageIdx = 0;
+const $ = id => document.getElementById(id);
+const esc = s => String(s==null?'':s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmtT = ms => new Date(ms).toLocaleTimeString('en-CA',{hour12:false});
+function fmtDur(ms){ if(ms==null) return '—'; let s=Math.max(0,Math.round(ms/1000)); const h=Math.floor(s/3600), m=Math.floor(s%3600/60); return h>0? h+'h '+m+'m' : m>0? m+'m '+(s%60)+'s' : s+'s'; }
+
+/* ============ panes: append WITHOUT yanking the reader ============ */
+function paneAppend(pane, node){
+  const pinned = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 40;
+  pane.appendChild(node);
+  while (pane.children.length > 420) pane.removeChild(pane.children[1]);
+  if (pinned) pane.scrollTop = pane.scrollHeight;
+  else { const b = pane.querySelector('.newbtn'); if (b) b.classList.add('on'); }
+}
+document.querySelectorAll('.pane').forEach(p => {
+  const b = p.querySelector('.newbtn');
+  if (b) b.addEventListener('click', () => { p.scrollTop = p.scrollHeight; b.classList.remove('on'); });
+  p.addEventListener('scroll', () => { if (p.scrollHeight - p.scrollTop - p.clientHeight < 40) b && b.classList.remove('on'); });
+});
+function div(cls, html){ const d=document.createElement('div'); d.className=cls; d.innerHTML=html; return d; }
+
+function renderBlog(ev){
+  const t = (ev.payload && ev.payload.text) || '';
+  paneAppend($('blogPane'), div('blogitem', '<pre>'+esc(t.slice(0,4000))+'</pre>'));
+  $('claudeDoing').textContent = t.slice(0, 600);
+  $('claudeMeta').textContent = 'Latest dispatch filed ' + fmtT(ev.received_ms) + ' · event #' + ev.id;
+}
+function renderLedger(ev){
+  const e = (ev.payload && ev.payload.entry) || {};
+  const label = '#'+(e.seq!=null?e.seq:ev.id)+' · '+esc(e.type||'entry')+' · '+esc(e.actor||'');
+  const sum = esc(e.summary || e.detail || JSON.stringify(e).slice(0,220));
+  paneAppend($('ledgerPane'), div('lrow', '<span class="k">'+label+'</span> — '+sum));
+}
+function renderConsole(ev){
+  const p = ev.payload || {};
+  const f = (p.file||'').split('/').slice(-2).join('/');
+  paneAppend($('consolePane'), div('crow', '<span class="f">'+esc(f)+(p.backfill?' · backfill':'')+'</span>\n'+esc((p.text||'').slice(0,3000))));
+}
+function renderWire(ev){
+  if (editionMode) return;
+  const cls = ev.kind==='alarm' ? 'wrow alarm' : 'wrow';
+  const sum = ev.kind==='blog_entry' ? 'blog dispatch' :
+    ev.kind==='ledger_entry' ? esc(((ev.payload||{}).entry||{}).summary || '') :
+    ev.kind==='console_line' ? 'console output' :
+    esc(JSON.stringify(ev.payload||{}).slice(0,180));
+  paneAppend($('wirePane'), div(cls, '<span class="id">#'+ev.id+'</span> <span class="k">'+esc(ev.kind)+'</span> <span class="src">'+esc(ev.source)+'</span> '+(ev.agent_id?' <span>'+esc(ev.agent_id.slice(0,13))+'</span>':'')+' '+sum));
+}
+
+/* ============ counters & state ============ */
+let refreshTimer = null;
+function scheduleRefresh(ms){
+  if (refreshTimer) return;
+  refreshTimer = setTimeout(() => { refreshTimer = null; loadState(); }, ms||700);
+}
+async function loadState(){
+  try{
+    const r = await fetch('/api/state', {headers: authHeaders()});
+    if (r.status === 401){ $('tokenGate').classList.add('on'); return; }
+    if (!r.ok) return;
+    state = await r.json();
+    renderState();
+  }catch(e){ /* connection state is owned by the SSE handlers */ }
+}
+function renderState(){
+  const s = state; if (!s) return;
+  const cov = s.coverage;
+  $('covV').innerHTML = cov.coverage_pct.toFixed(1)+'% <small>'+cov.fully_instrumented+'/'+cov.total_agents+' full</small>';
+  $('evV').textContent = s.total_events.toLocaleString();
+  $('testV').textContent = s.counters.tests_passed + ' / ' + s.counters.tests_failed;
+  $('tokV').innerHTML = s.counters.tokens_total.toLocaleString() + ' <small>$' + Number(s.counters.cost_usd_total).toFixed(2) + '</small>';
+  const lat = s.watchtower_self.latency_ingest_to_stream_ms;
+  $('latV').innerHTML = lat.p95_upper_bucket + ' ms <small>p95 · avg ' + lat.avg.toFixed(1) + '</small>';
+  $('selfV').innerHTML = s.watchtower_self.queue_depth + ' <small>q · RSS ' + s.watchtower_self.rss_mb.toFixed(0) + ' MB</small>';
+  const alarms = s.watchtower_self.alarms || [];
+  const ab = $('alarmBanner');
+  if (alarms.length){ ab.textContent = '⚠ WATCHTOWER ALARMS: ' + alarms.slice(-3).join(' · '); ab.classList.add('on'); }
+  else ab.classList.remove('on');
+  $('covDetail').innerHTML =
+    'Fully instrumented (registered + full prompt): <b>'+cov.fully_instrumented+'</b> · ' +
+    'Unregistered but observed: <b>'+cov.unregistered_observed+'</b> · ' +
+    'Preview-only prompts: <b>'+cov.preview_only_prompts+'</b> · ' +
+    'Total executions observed: <b>'+cov.total_agents+'</b>. Coverage counts only agents whose full prompt traversed the instrumented boundary.';
+  $('gapList').innerHTML = cov.gaps.slice(0,60).map(g =>
+    '<li>'+esc(g.agent_id)+' — '+esc(g.reason)+'</li>').join('') +
+    (cov.total_agents - cov.fully_instrumented > 60 ? '<li>… and '+(cov.total_agents-cov.fully_instrumented-60)+' more named gaps in /api/state</li>' : '');
+  const blocked = s.agents.filter(a => a.status==='blocked');
+  $('stopPress').innerHTML = blocked.length
+    ? blocked.map(a => '⛔ '+esc(a.agent_id)+' — ' + esc(a.current_task||'blocked')).join('<br>')
+    : 'Nothing on the stop list. (This box is driven by agent state, not by hope.)';
+  renderAgents(s);
+}
+function statusChip(a){
+  if (!a.registered) return '<span class="chip uninstrumented">UNINSTRUMENTED</span>';
+  return '<span class="chip '+esc(a.status)+'">'+esc(a.status.toUpperCase())+'</span>';
+}
+function promptChip(a){
+  if (a.prompt_completeness==='full') return '<span class="chip fullp">PROMPT: FULL</span>';
+  if (a.prompt_completeness==='preview-only') return '<span class="chip preview">PROMPT: PREVIEW-ONLY — GAP</span>';
+  return '<span class="chip preview">PROMPT: MISSING — GAP</span>';
+}
+function agentCard(a, now){
+  const el = a.terminated_ms ? (a.terminated_ms - a.first_seen_ms) : (now - a.first_seen_ms);
+  const card = div('acard','');
+  card.dataset.agent = a.agent_id;
+  card.innerHTML =
+    '<h3>'+esc(a.agent_id)+'</h3>' +
+    statusChip(a) + ' ' + promptChip(a) +
+    '<div class="meta">Task: <b>'+esc(a.current_task || 'UNKNOWN')+'</b><br>' +
+    'Elapsed: '+fmtDur(el)+' · Last activity: '+fmtT(a.last_seen_ms)+
+    (a.parent_agent_id ? '<br>Parent: '+esc(a.parent_agent_id) : '') + '</div>' +
+    '<details'+(openCards.has(a.agent_id)?' open':'')+'><summary>FULL PROMPT — VERBATIM</summary>' +
+    '<pre>'+esc(a.prompt || '(no prompt exposed by the source — telemetry gap, stated not filled)')+'</pre></details>' +
+    '<details class="evdet"><summary>INSTRUCTIONS &amp; RESULTS</summary><div class="evlist">Expand to load this agent\'s event history from the journal.</div></details>';
+  card.querySelectorAll('details').forEach(d => d.addEventListener('toggle', () => {
+    if (d.open) openCards.add(a.agent_id); else if (!d.classList.contains('evdet')) openCards.delete(a.agent_id);
+    if (d.open && d.classList.contains('evdet')) loadAgentEvents(a.agent_id, d.querySelector('.evlist'));
+  }));
+  return card;
+}
+async function loadAgentEvents(aid, holder){
+  try{
+    const r = await fetch('/api/agents/'+encodeURIComponent(aid)+'/events?limit=300', {headers: authHeaders()});
+    if (!r.ok){ holder.textContent = 'History unavailable (HTTP '+r.status+').'; return; }
+    const d = await r.json();
+    holder.innerHTML = d.events.map(e => {
+      let extra = '';
+      if (e.prompt) extra = '\nPROMPT: ' + e.prompt;
+      else if (e.payload && e.payload.text) extra = '\n' + String(e.payload.text).slice(0,300);
+      else if (e.payload) extra = '\n' + JSON.stringify(e.payload).slice(0,300);
+      return '<div>#'+e.id+' '+esc(e.kind)+' · '+fmtT(e.received_ms)+esc(extra)+'</div>';
+    }).join('') || 'No events recorded for this agent.';
+  }catch(e){ holder.textContent = 'History unavailable (stream down).'; }
+}
+function renderAgents(s){
+  const now = s.server_now_ms;
+  const root = $('agentsRoot');
+  const scrollY = window.scrollY;
+  root.innerHTML = '';
+  const agents = s.agents;
+  if (window.innerWidth < 900){
+    // phone: 4 per page, pages expand automatically
+    const pages = Math.max(1, Math.ceil(agents.length/4));
+    if (agentPageIdx >= pages) agentPageIdx = pages-1;
+    for (let p=0; p<pages; p++){
+      const pg = div('agentpage' + (p===agentPageIdx?' active':''), '');
+      const grid = div('agentgrid','');
+      agents.slice(p*4, p*4+4).forEach(a => grid.appendChild(agentCard(a, now)));
+      pg.appendChild(grid); root.appendChild(pg);
+    }
+  } else {
+    const grid = div('agentgrid','');
+    agents.forEach(a => grid.appendChild(agentCard(a, now)));
+    root.appendChild(grid);
+  }
+  updatePageNav();
+  window.scrollTo(0, scrollY);
+}
+
+/* ============ phone pagination ============ */
+function pageCount(){
+  const agents = state ? state.agents.length : 0;
+  return 3 + Math.max(1, Math.ceil(agents/4)) - 1; // front, record, wire, agent pages...
+}
+function totalPhonePages(){
+  const agents = state ? state.agents.length : 0;
+  return 3 + Math.max(1, Math.ceil(agents/4));
+}
+function updatePageNav(){
+  const total = totalPhonePages();
+  let label;
+  if (phonePage===0) label = 'PAGE 1 OF '+total+' — FRONT PAGE';
+  else if (phonePage===1) label = 'PAGE 2 OF '+total+' — THE RECORD';
+  else if (phonePage===2) label = 'PAGE 3 OF '+total+' — THE WIRE';
+  else label = 'AGENTS '+( (phonePage-3)*4+1 )+'– · PAGE '+(phonePage+1)+' OF '+total;
+  $('pgLbl').textContent = label;
+}
+function goPage(d){
+  const total = totalPhonePages();
+  phonePage = Math.min(total-1, Math.max(0, phonePage + d));
+  const body = document.body;
+  if (phonePage===0) body.dataset.page='0';
+  else if (phonePage===1) body.dataset.page='1';
+  else if (phonePage===2) body.dataset.page='2';
+  else { body.dataset.page='agents'; agentPageIdx = phonePage-3; if (state) renderAgents(state); }
+  updatePageNav();
+  window.scrollTo(0,0);
+}
+$('pgPrev').addEventListener('click', () => goPage(-1));
+$('pgNext').addEventListener('click', () => goPage(1));
+
+/* ============ editions (historical replay) ============ */
+$('edBtn').addEventListener('click', async () => {
+  const from = parseInt($('edFrom').value||'0',10), to = parseInt($('edTo').value||'0',10);
+  try{
+    const r = await fetch('/replay?from='+from+'&to='+(to||''), {headers: authHeaders()});
+    if (!r.ok) return;
+    const d = await r.json();
+    editionMode = true;
+    const pane = $('wirePane'); pane.innerHTML = '<button class="newbtn">↓ new</button>';
+    d.events.forEach(ev => { const keep = editionMode; editionMode = false; renderWire(ev); editionMode = keep; });
+    editionMode = true;
+    $('editionBanner').textContent = 'HISTORICAL EDITION — events '+(d.events.length? d.events[0].id : from)+'–'+(d.events.length? d.events[d.events.length-1].id : to)+' · '+d.events.length+' events · live wire paused in this pane';
+    $('editionBanner').classList.add('on');
+    $('edLiveBtn').style.display = '';
+  }catch(e){}
+});
+$('edLiveBtn').addEventListener('click', () => {
+  editionMode = false;
+  $('editionBanner').classList.remove('on');
+  $('edLiveBtn').style.display = 'none';
+  $('wirePane').innerHTML = '<button class="newbtn">↓ new</button>';
+});
+
+/* ============ the wire: ONE canonical SSE stream ============ */
+let es = null;
+function setConn(up){
+  connected = up;
+  $('connDot').className = 'dot ' + (up ? 'live' : 'dead');
+  $('connTxt').textContent = up ? 'LIVE' : 'DISCONNECTED';
+  $('discBanner').classList.toggle('on', !up);
+  document.querySelectorAll('[data-stale]').forEach(c => c.classList.toggle('on', !up));
+}
+function handleEvent(ev){
+  if (ev.id && ev.id <= lastId) return; // dedupe — never render twice
+  if (ev.id) lastId = ev.id;
+  lastEventAt = Date.now();
+  $('lastV').textContent = fmtT(ev.received_ms);
+  if (ev.kind==='blog_entry') renderBlog(ev);
+  else if (ev.kind==='ledger_entry') renderLedger(ev);
+  else if (ev.kind==='console_line') renderConsole(ev);
+  renderWire(ev);
+  if (ev.kind==='alarm'){
+    const ab = $('alarmBanner');
+    ab.textContent = '⚠ ' + ((ev.payload||{}).alarm || 'watchtower alarm');
+    ab.classList.add('on');
+  }
+  if (['agent_created','task_assigned','instruction','task_started','task_completed','task_blocked','agent_terminated','agent_observed','test_result','verification','token_usage','cost'].includes(ev.kind)) scheduleRefresh(700);
+}
+function connect(){
+  if (es) es.close();
+  es = new EventSource(withTok('/events?last_id=' + lastId));
+  es.onopen = () => setConn(true);
+  es.onerror = () => setConn(false);
+  es.onmessage = m => { try{ handleEvent(JSON.parse(m.data)); }catch(e){} };
+  // named event types mirror kinds; onmessage catches the default channel,
+  // so also listen broadly for the kinds we emit:
+  ['blog_entry','ledger_entry','console_line','alarm','agent_created','task_assigned','instruction','task_started','task_completed','task_blocked','agent_terminated','agent_observed','test_result','verification','token_usage','cost','model_request','model_response','tool_call','tool_result','command','file_modified','git_commit','error','retry','cancelled'].forEach(k => {
+    es.addEventListener(k, m => { try{ handleEvent(JSON.parse(m.data)); }catch(e){} });
+  });
+}
+setInterval(() => {
+  if (connected && lastEventAt){
+    const ago = Math.round((Date.now()-lastEventAt)/1000);
+    if (ago > 3) $('lastV').innerHTML = fmtT(lastEventAt) + ' <small>'+ago+'s ago</small>';
+  }
+}, 1000);
+
+/* ============ boot: snapshot THEN subscribe with cursor ============ */
+$('tokenBtn').addEventListener('click', async () => { setToken($('tokenInput').value.trim()); await boot(); });
+async function boot(){
+  await loadState();
+  try{
+    const r = await fetch('/replay?limit=250', {headers: authHeaders()});
+    if (r.ok){
+      const d = await r.json();
+      d.events.forEach(ev => {
+        if (ev.kind==='blog_entry') renderBlog(ev);
+        else if (ev.kind==='ledger_entry') renderLedger(ev);
+        else if (ev.kind==='console_line') renderConsole(ev);
+        renderWire(ev);
+        if (ev.id > lastId) lastId = ev.id;
+      });
+    }
+  }catch(e){}
+  connect();
+}
+boot();
+</script>
+</body>
+</html>
