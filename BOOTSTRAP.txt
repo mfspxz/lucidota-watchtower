@@ -1,0 +1,2 @@
+Bootstrap commit to initialize this repository for Git Data API pushes.
+Superseded by the following commit, whose tree is the canonical one.
