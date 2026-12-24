@@ -370,8 +370,20 @@ async fn auth_mw(
 
 /// Secure by default; explicit WATCHTOWER_COOKIE_SECURE=0 is the LAN-HTTP
 /// opt-out and warns loudly at startup. Cookie = opaque id + Max-Age.
+/// Any other value is a startup error, never silently Secure: an operator
+/// who typed =false/=no believing they opted out (or =yes believing they
+/// opted in) must not run under a posture they did not choose.
+fn cookie_secure_env(v: Option<&str>) -> Result<bool, String> {
+    match v.map(str::trim) {
+        None | Some("") | Some("1") => Ok(true),
+        Some("0") => Ok(false),
+        Some(other) => Err(format!(
+            "invalid WATCHTOWER_COOKIE_SECURE {other:?}: want 1 (Secure __Host- cookie, default) or 0 (explicit plain-HTTP opt-out)")),
+    }
+}
 fn cookie_secure() -> bool {
-    std::env::var("WATCHTOWER_COOKIE_SECURE").map(|v| v != "0").unwrap_or(true)
+    cookie_secure_env(std::env::var("WATCHTOWER_COOKIE_SECURE").ok().as_deref())
+        .unwrap_or_else(|e| panic!("watchtower: {e}"))
 }
 fn session_cookie(id: &str, secure: bool, ttl_secs: i64) -> String {
     let mut c = format!("{}={id}; Path=/; HttpOnly; SameSite=Lax; Max-Age={ttl_secs}",
@@ -2003,6 +2015,14 @@ fn transport_warnings(addr: std::net::SocketAddr, secure: bool, behind_tls: bool
     if !secure && addr.ip().is_loopback() && !behind_tls {
         w.push("WATCHTOWER_COOKIE_SECURE=0 on loopback: unprefixed session cookie,             no __Host- protection (acceptable only for local plain-HTTP use)".into());
     }
+    if !secure && behind_tls {
+        // Gap closed wave7: this combo previously warned about nothing
+        // cookie-shaped. Behind a TLS proxy the browser will happily send
+        // an unprefixed, non-Secure cookie over plain HTTP to the same
+        // host, and co-hosted services can toss/shadow it — the proxy's
+        // TLS does not restore __Host-/Secure protections.
+        w.push("WATCHTOWER_COOKIE_SECURE=0 behind TLS proxy: unprefixed session cookie             without Secure, no __Host- protection; browsers may send it over             plain HTTP to this host and co-hosted services can toss/shadow it.             Drop the opt-out — HTTPS via proxy is exactly where Secure works".into());
+    }
     w
 }
 
@@ -2133,8 +2153,13 @@ mod auth_tests {
         assert!(clears[0].starts_with("__Host-wt_session=;") && clears[0].contains("Max-Age=0"));
         assert!(clears.iter().any(|c| c.starts_with("wt_session=;")), "legacy plain cleared");
         assert!(clears.iter().any(|c| c.starts_with("wt_token=;")), "legacy master cookie cleared");
-        std::env::remove_var("WATCHTOWER_COOKIE_SECURE");
-        assert!(cookie_secure(), "Secure is the default");
+        assert_eq!(cookie_secure_env(None), Ok(true), "Secure is the default");
+        assert_eq!(cookie_secure_env(Some("1")), Ok(true));
+        assert_eq!(cookie_secure_env(Some("0")), Ok(false));
+        for bad in ["false", "no", "yes", "true", "2"] {
+            assert!(cookie_secure_env(Some(bad)).is_err(),
+                "typo'd opt-out/in must fail loud, not silently pick a posture: {bad}");
+        }
     }
     #[test]
     fn host_cookie_parsing_fails_closed() {
@@ -2189,5 +2214,19 @@ mod auth_tests {
         assert!(transport_warnings(lo, true, true).is_empty(), "loopback behind TLS proxy is the clean shape");
         assert!(transport_warnings(lo, true, false).is_empty());
         assert!(!transport_warnings(lan, true, true).is_empty(), "non-loopback bypasses proxy");
+        // Wave7 gap: insecure cookie behind TLS warned about nothing.
+        let w = transport_warnings(lo, false, true);
+        assert!(w.iter().any(|x| x.contains("behind TLS proxy") && x.contains("no __Host- protection")),
+            "insecure cookie behind TLS must warn: {w:?}");
+        let w = transport_warnings(lan, false, true);
+        assert!(w.iter().any(|x| x.contains("behind TLS proxy")), "{w:?}");
+        assert!(w.iter().any(|x| x.contains("bypasses the TLS proxy")), "{w:?}");
+        // Every insecure-cookie combo warns; only secure combos can be silent.
+        for addr in [lo, lan] {
+            for tls in [false, true] {
+                assert!(!transport_warnings(addr, false, tls).is_empty(),
+                    "insecure cookie must always warn: addr={addr} tls={tls}");
+            }
+        }
     }
 }
