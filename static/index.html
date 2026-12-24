@@ -188,15 +188,14 @@ html,body{margin:0;padding:0;background:var(--paper-2);color:var(--ink);font-fam
 "use strict";
 /* ============ token ============ */
 const qs = new URLSearchParams(location.search);
-let TOKEN = qs.get('token') || sessionStorage.getItem('wt_token') || '';
+let TOKEN = sessionStorage.getItem('wt_token') || ''; // query-string tokens killed (row 78): header/cookie only
 function setToken(t){
   TOKEN = t; sessionStorage.setItem('wt_token', t);
   document.cookie = 'wt_token=' + t + '; path=/; SameSite=Lax';
   document.getElementById('tokenGate').classList.remove('on');
 }
-if (qs.get('token')) setToken(TOKEN);
 const authHeaders = () => TOKEN ? {'Authorization':'Bearer '+TOKEN} : {};
-const withTok = u => TOKEN ? u + (u.includes('?')?'&':'?') + 'token=' + encodeURIComponent(TOKEN) : u;
+const withTok = u => u; // SSE authenticates via wt_token cookie; never put the token in a URL
 
 /* ============ state ============ */
 let lastId = 0, connected = false, lastEventAt = 0, editionMode = false;

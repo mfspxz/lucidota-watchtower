@@ -264,39 +264,35 @@ fn resolve_token() -> String {
     tok
 }
 
+/// Extract the presented token from headers ONLY: `Authorization: Bearer`
+/// or the `wt_token` cookie. Query-string tokens are deliberately NOT
+/// accepted — they leak into logs, browser history, and proxies (row 78).
+fn presented_token(headers: &axum::http::HeaderMap) -> Option<String> {
+    if let Some(h) = headers.get("authorization") {
+        if let Ok(s) = h.to_str() {
+            if let Some(rest) = s.strip_prefix("Bearer ") {
+                return Some(rest.trim().to_string());
+            }
+        }
+    }
+    if let Some(h) = headers.get("cookie") {
+        if let Ok(s) = h.to_str() {
+            for part in s.split(';') {
+                if let Some(v) = part.trim().strip_prefix("wt_token=") {
+                    return Some(v.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
 async fn auth_mw(
     State(st): State<Arc<AppState>>,
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
-    let mut presented: Option<String> = None;
-    if let Some(h) = req.headers().get("authorization") {
-        if let Ok(s) = h.to_str() {
-            if let Some(rest) = s.strip_prefix("Bearer ") {
-                presented = Some(rest.trim().to_string());
-            }
-        }
-    }
-    if presented.is_none() {
-        if let Some(h) = req.headers().get("cookie") {
-            if let Ok(s) = h.to_str() {
-                for part in s.split(';') {
-                    if let Some(v) = part.trim().strip_prefix("wt_token=") {
-                        presented = Some(v.to_string());
-                    }
-                }
-            }
-        }
-    }
-    if presented.is_none() {
-        if let Some(q) = req.uri().query() {
-            for pair in q.split('&') {
-                if let Some(v) = pair.strip_prefix("token=") {
-                    presented = Some(v.to_string());
-                }
-            }
-        }
-    }
+    let presented = presented_token(req.headers());
     // Constant-time-ish compare (length + bytes); token is high-entropy.
     let ok = presented
         .as_deref()
@@ -1926,4 +1922,31 @@ async fn main() {
         .expect("bind watchtower port");
     eprintln!("watchtower listening on {}", addr);
     axum::serve(listener, app).await.expect("serve");
+}
+
+#[cfg(test)]
+mod auth_tests {
+    use super::presented_token;
+    use axum::http::{HeaderMap, HeaderValue};
+
+    #[test]
+    fn bearer_and_cookie_accepted() {
+        let mut h = HeaderMap::new();
+        h.insert("authorization", HeaderValue::from_static("Bearer abc123"));
+        assert_eq!(presented_token(&h).as_deref(), Some("abc123"));
+        let mut h = HeaderMap::new();
+        h.insert("cookie", HeaderValue::from_static("other=1; wt_token=xyz"));
+        assert_eq!(presented_token(&h).as_deref(), Some("xyz"));
+    }
+
+    #[test]
+    fn no_header_no_token_query_never_consulted() {
+        // Negative control (row 78): presented_token takes headers only;
+        // a ?token= in the URL cannot authenticate — auth_mw never reads
+        // the query string.
+        assert_eq!(presented_token(&HeaderMap::new()), None);
+        let mut h = HeaderMap::new();
+        h.insert("x-token", HeaderValue::from_static("abc123"));
+        assert_eq!(presented_token(&h), None);
+    }
 }
