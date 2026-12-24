@@ -315,6 +315,36 @@ async fn auth_mw(
     }
 }
 
+/// Server-set session cookie (row 78 follow-up): the browser never
+/// writes the token cookie from JS, so it can be HttpOnly — page
+/// script (and any XSS in it) cannot read the token back. The client
+/// presents the token once as a Bearer header to POST /auth/session
+/// (behind auth_mw, so only a valid token can mint the cookie); the
+/// server echoes its own token into Set-Cookie. `Secure` is opt-in
+/// via WATCHTOWER_COOKIE_SECURE=1 because the default bind is plain
+/// HTTP on the LAN; enable it behind any TLS terminator.
+fn session_cookie(token: &str, secure: bool) -> String {
+    let mut c = format!("wt_token={token}; Path=/; HttpOnly; SameSite=Lax");
+    if secure {
+        c.push_str("; Secure");
+    }
+    c
+}
+
+async fn auth_session(State(st): State<Arc<AppState>>) -> impl IntoResponse {
+    let secure = std::env::var("WATCHTOWER_COOKIE_SECURE")
+        .map(|v| v == "1")
+        .unwrap_or(false);
+    (
+        StatusCode::OK,
+        [(
+            axum::http::header::SET_COOKIE,
+            session_cookie(&st.token, secure),
+        )],
+        Json(json!({"ok": true})),
+    )
+}
+
 fn host_resources() -> Value {
     let mut mem_total = 0u64;
     let mut mem_avail = 0u64;
@@ -1904,6 +1934,7 @@ async fn main() {
         token,
     });
     let data_routes = Router::new()
+        .route("/auth/session", post(auth_session))
         .route("/events", get(sse_handler))
         .route("/ingest", post(ingest))
         .route("/replay", get(replay_handler))
@@ -1926,7 +1957,7 @@ async fn main() {
 
 #[cfg(test)]
 mod auth_tests {
-    use super::presented_token;
+    use super::{presented_token, session_cookie};
     use axum::http::{HeaderMap, HeaderValue};
 
     #[test]
@@ -1937,6 +1968,17 @@ mod auth_tests {
         let mut h = HeaderMap::new();
         h.insert("cookie", HeaderValue::from_static("other=1; wt_token=xyz"));
         assert_eq!(presented_token(&h).as_deref(), Some("xyz"));
+    }
+
+    #[test]
+    fn session_cookie_is_httponly_server_set() {
+        let c = session_cookie("abc123", false);
+        assert_eq!(c, "wt_token=abc123; Path=/; HttpOnly; SameSite=Lax");
+        assert!(session_cookie("abc123", true).ends_with("; Secure"));
+        // Round-trip: the cookie the server sets is what auth reads.
+        let mut h = HeaderMap::new();
+        h.insert("cookie", HeaderValue::from_str(&c).unwrap());
+        assert_eq!(presented_token(&h).as_deref(), Some("abc123"));
     }
 
     #[test]

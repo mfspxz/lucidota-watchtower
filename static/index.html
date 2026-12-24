@@ -188,11 +188,14 @@ html,body{margin:0;padding:0;background:var(--paper-2);color:var(--ink);font-fam
 "use strict";
 /* ============ token ============ */
 const qs = new URLSearchParams(location.search);
-let TOKEN = sessionStorage.getItem('wt_token') || ''; // query-string tokens killed (row 78): header/cookie only
-function setToken(t){
-  TOKEN = t; sessionStorage.setItem('wt_token', t);
-  document.cookie = 'wt_token=' + t + '; path=/; SameSite=Lax';
+let TOKEN = ''; // memory only: never sessionStorage/document.cookie (row 78)
+async function setToken(t){
+  // Server mints the HttpOnly cookie; JS never writes or reads it.
+  const r = await fetch('/auth/session', {method:'POST', headers:{'Authorization':'Bearer '+t}});
+  if (!r.ok) return false;
+  TOKEN = t;
   document.getElementById('tokenGate').classList.remove('on');
+  return true;
 }
 const authHeaders = () => TOKEN ? {'Authorization':'Bearer '+TOKEN} : {};
 const withTok = u => u; // SSE authenticates via wt_token cookie; never put the token in a URL
@@ -457,7 +460,7 @@ setInterval(() => {
 }, 1000);
 
 /* ============ boot: snapshot THEN subscribe with cursor ============ */
-$('tokenBtn').addEventListener('click', async () => { setToken($('tokenInput').value.trim()); await boot(); });
+$('tokenBtn').addEventListener('click', async () => { await setToken($('tokenInput').value.trim()); await boot(); });
 async function boot(){
   await loadState();
   try{
