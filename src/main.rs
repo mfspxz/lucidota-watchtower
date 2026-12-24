@@ -226,6 +226,9 @@ pub struct AppState {
     stats: Arc<Stats>,
     db: PathBuf,
     token: String,
+    sessions: Mutex<HashMap<String, i64>>, // sha256(session id) -> expiry_ms
+    cookie_secure: bool,
+    session_ttl_secs: i64,
 }
 
 /// Auth token: env WATCHTOWER_TOKEN, else a 0600 token file under the data
@@ -264,27 +267,50 @@ fn resolve_token() -> String {
     tok
 }
 
-/// Extract the presented token from headers ONLY: `Authorization: Bearer`
-/// or the `wt_token` cookie. Query-string tokens are deliberately NOT
-/// accepted — they leak into logs, browser history, and proxies (row 78).
-fn presented_token(headers: &axum::http::HeaderMap) -> Option<String> {
-    if let Some(h) = headers.get("authorization") {
-        if let Ok(s) = h.to_str() {
-            if let Some(rest) = s.strip_prefix("Bearer ") {
-                return Some(rest.trim().to_string());
-            }
+/// Bearer master token from headers ONLY. Query tokens never accepted (row 78).
+fn bearer_token(headers: &axum::http::HeaderMap) -> Option<String> {
+    headers.get("authorization")?.to_str().ok()?
+        .strip_prefix("Bearer ").map(|r| r.trim().to_string())
+}
+/// Opaque session id from the wt_session cookie. The cookie never carries
+/// the master token (W-H2); old wt_token cookies are deliberately dead.
+fn session_id(headers: &axum::http::HeaderMap) -> Option<String> {
+    let h = headers.get("cookie")?.to_str().ok()?;
+    h.split(';').find_map(|part| part.trim().strip_prefix("wt_session=").map(str::to_string))
+}
+fn ct_eq(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |x, (u, v)| x | (u ^ v)) == 0
+}
+fn session_key(id: &str) -> String { format!("{:x}", Sha256::digest(id.as_bytes())) }
+
+impl AppState {
+    fn mint_session(&self) -> String {
+        let mut buf = [0u8; 32];
+        std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut buf))
+            .expect("urandom for session id");
+        let id: String = buf.iter().map(|b| format!("{b:02x}")).collect();
+        let now = now_ms();
+        let mut m = self.sessions.lock().unwrap();
+        m.retain(|_, exp| *exp > now);
+        while m.len() >= 64 { // evict earliest-expiring
+            let k = m.iter().min_by_key(|(_, e)| **e).map(|(k, _)| k.clone()).unwrap();
+            m.remove(&k);
+        }
+        m.insert(session_key(&id), now + self.session_ttl_secs * 1000);
+        id
+    }
+    fn session_valid(&self, id: &str) -> bool {
+        let now = now_ms();
+        let mut m = self.sessions.lock().unwrap();
+        match m.get(&session_key(id)) {
+            Some(exp) if *exp > now => true,
+            Some(_) => { m.remove(&session_key(id)); false }
+            None => false,
         }
     }
-    if let Some(h) = headers.get("cookie") {
-        if let Ok(s) = h.to_str() {
-            for part in s.split(';') {
-                if let Some(v) = part.trim().strip_prefix("wt_token=") {
-                    return Some(v.to_string());
-                }
-            }
-        }
+    fn revoke_session(&self, id: &str) -> bool {
+        self.sessions.lock().unwrap().remove(&session_key(id)).is_some()
     }
-    None
 }
 
 async fn auth_mw(
@@ -292,57 +318,46 @@ async fn auth_mw(
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
-    let presented = presented_token(req.headers());
-    // Constant-time-ish compare (length + bytes); token is high-entropy.
-    let ok = presented
-        .as_deref()
-        .map(|p| {
-            p.len() == st.token.len()
-                && p.bytes()
-                    .zip(st.token.bytes())
-                    .fold(0u8, |acc, (a, b)| acc | (a ^ b))
-                    == 0
-        })
-        .unwrap_or(false);
-    if ok {
-        next.run(req).await
-    } else {
-        (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({"error": "watchtower token required"})),
-        )
-            .into_response()
+    let ok = bearer_token(req.headers()).map(|p| ct_eq(&p, &st.token)).unwrap_or(false)
+        || session_id(req.headers()).map(|id| st.session_valid(&id)).unwrap_or(false);
+    if ok { next.run(req).await } else {
+        (StatusCode::UNAUTHORIZED, Json(json!({"error": "watchtower token required"}))).into_response()
     }
 }
 
-/// Server-set session cookie (row 78 follow-up): the browser never
-/// writes the token cookie from JS, so it can be HttpOnly — page
-/// script (and any XSS in it) cannot read the token back. The client
-/// presents the token once as a Bearer header to POST /auth/session
-/// (behind auth_mw, so only a valid token can mint the cookie); the
-/// server echoes its own token into Set-Cookie. `Secure` is opt-in
-/// via WATCHTOWER_COOKIE_SECURE=1 because the default bind is plain
-/// HTTP on the LAN; enable it behind any TLS terminator.
-fn session_cookie(token: &str, secure: bool) -> String {
-    let mut c = format!("wt_token={token}; Path=/; HttpOnly; SameSite=Lax");
-    if secure {
-        c.push_str("; Secure");
-    }
+/// Secure by default; explicit WATCHTOWER_COOKIE_SECURE=0 is the LAN-HTTP
+/// opt-out and warns loudly at startup. Cookie = opaque id + Max-Age.
+fn cookie_secure() -> bool {
+    std::env::var("WATCHTOWER_COOKIE_SECURE").map(|v| v != "0").unwrap_or(true)
+}
+fn session_cookie(id: &str, secure: bool, ttl_secs: i64) -> String {
+    let mut c = format!("wt_session={id}; Path=/; HttpOnly; SameSite=Lax; Max-Age={ttl_secs}");
+    if secure { c.push_str("; Secure"); }
+    c
+}
+fn clear_cookie(secure: bool) -> String {
+    let mut c = "wt_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0".to_string();
+    if secure { c.push_str("; Secure"); }
     c
 }
 
-async fn auth_session(State(st): State<Arc<AppState>>) -> impl IntoResponse {
-    let secure = std::env::var("WATCHTOWER_COOKIE_SECURE")
-        .map(|v| v == "1")
-        .unwrap_or(false);
-    (
-        StatusCode::OK,
-        [(
-            axum::http::header::SET_COOKIE,
-            session_cookie(&st.token, secure),
-        )],
-        Json(json!({"ok": true})),
-    )
+/// Mint: Bearer master ONLY — a session cannot mint/perpetuate sessions.
+async fn auth_session(State(st): State<Arc<AppState>>, headers: HeaderMap) -> impl IntoResponse {
+    if !bearer_token(&headers).map(|p| ct_eq(&p, &st.token)).unwrap_or(false) {
+        return (StatusCode::UNAUTHORIZED, [(axum::http::header::SET_COOKIE, clear_cookie(st.cookie_secure))],
+            Json(json!({"error": "master token required to mint session"}))).into_response();
+    }
+    let id = st.mint_session();
+    (StatusCode::OK, [(axum::http::header::SET_COOKIE,
+        session_cookie(&id, st.cookie_secure, st.session_ttl_secs))],
+        Json(json!({"ok": true, "expires_in_secs": st.session_ttl_secs}))).into_response()
+}
+
+/// Revoke presented session server-side + clear cookie.
+async fn auth_logout(State(st): State<Arc<AppState>>, headers: HeaderMap) -> impl IntoResponse {
+    let revoked = session_id(&headers).map(|id| st.revoke_session(&id)).unwrap_or(false);
+    (StatusCode::OK, [(axum::http::header::SET_COOKIE, clear_cookie(st.cookie_secure))],
+        Json(json!({"ok": true, "revoked": revoked})))
 }
 
 fn host_resources() -> Value {
@@ -1925,16 +1940,26 @@ async fn main() {
         .expect("tailer thread");
 
     let token = resolve_token();
-    eprintln!("watchtower: auth enabled (token required on all data endpoints)");
+    let secure = cookie_secure();
+    if !secure {
+        eprintln!("watchtower: WARNING WATCHTOWER_COOKIE_SECURE=0 — session cookie sent over plain HTTP, LAN observers can steal/replay it until expiry/revoke");
+    }
+    let ttl: i64 = std::env::var("WATCHTOWER_SESSION_TTL_SECS").ok()
+        .and_then(|v| v.parse().ok()).filter(|v| *v > 0).unwrap_or(12 * 3600);
+    eprintln!("watchtower: auth enabled (Bearer master or opaque session cookie, ttl {ttl}s, Secure={secure})");
     let state = Arc::new(AppState {
         tx,
         bcast,
         stats,
         db,
         token,
+        sessions: Mutex::new(HashMap::new()),
+        cookie_secure: secure,
+        session_ttl_secs: ttl,
     });
     let data_routes = Router::new()
         .route("/auth/session", post(auth_session))
+        .route("/auth/logout", post(auth_logout))
         .route("/events", get(sse_handler))
         .route("/ingest", post(ingest))
         .route("/replay", get(replay_handler))
@@ -1957,38 +1982,49 @@ async fn main() {
 
 #[cfg(test)]
 mod auth_tests {
-    use super::{presented_token, session_cookie};
+    use super::*;
     use axum::http::{HeaderMap, HeaderValue};
 
-    #[test]
-    fn bearer_and_cookie_accepted() {
-        let mut h = HeaderMap::new();
-        h.insert("authorization", HeaderValue::from_static("Bearer abc123"));
-        assert_eq!(presented_token(&h).as_deref(), Some("abc123"));
-        let mut h = HeaderMap::new();
-        h.insert("cookie", HeaderValue::from_static("other=1; wt_token=xyz"));
-        assert_eq!(presented_token(&h).as_deref(), Some("xyz"));
+    fn state() -> AppState {
+        AppState { tx: std::sync::mpsc::sync_channel(1).0, bcast: broadcast::channel(1).0,
+            stats: Arc::new(Stats::default()), db: PathBuf::new(), token: "master".into(),
+            sessions: Mutex::new(HashMap::new()), cookie_secure: true, session_ttl_secs: 3600 }
     }
-
     #[test]
-    fn session_cookie_is_httponly_server_set() {
-        let c = session_cookie("abc123", false);
-        assert_eq!(c, "wt_token=abc123; Path=/; HttpOnly; SameSite=Lax");
-        assert!(session_cookie("abc123", true).ends_with("; Secure"));
-        // Round-trip: the cookie the server sets is what auth reads.
+    fn bearer_only_master_cookie_is_session() {
         let mut h = HeaderMap::new();
-        h.insert("cookie", HeaderValue::from_str(&c).unwrap());
-        assert_eq!(presented_token(&h).as_deref(), Some("abc123"));
+        h.insert("authorization", HeaderValue::from_static("Bearer master"));
+        assert_eq!(bearer_token(&h).as_deref(), Some("master"));
+        let mut h = HeaderMap::new();
+        h.insert("cookie", HeaderValue::from_static("wt_token=master"));
+        assert_eq!(session_id(&h), None, "old master-token cookie must be dead");
+        assert_eq!(bearer_token(&HeaderMap::new()), None);
     }
-
     #[test]
-    fn no_header_no_token_query_never_consulted() {
-        // Negative control (row 78): presented_token takes headers only;
-        // a ?token= in the URL cannot authenticate — auth_mw never reads
-        // the query string.
-        assert_eq!(presented_token(&HeaderMap::new()), None);
-        let mut h = HeaderMap::new();
-        h.insert("x-token", HeaderValue::from_static("abc123"));
-        assert_eq!(presented_token(&h), None);
+    fn session_opaque_expiry_revoke() {
+        let st = state();
+        let id = st.mint_session();
+        assert_ne!(id, st.token); assert_eq!(id.len(), 64);
+        assert!(st.session_valid(&id));
+        assert!(!st.session_valid("master"), "master token is not a session");
+        // expiry: backdate stored expiry
+        st.sessions.lock().unwrap().insert(session_key(&id), now_ms() - 1);
+        assert!(!st.session_valid(&id), "expired session rejected + pruned");
+        let id2 = st.mint_session();
+        assert!(st.revoke_session(&id2));
+        assert!(!st.session_valid(&id2), "revoked session rejected");
+        assert!(!st.revoke_session(&id2));
+        // store holds hash, not usable id
+        let id3 = st.mint_session();
+        assert!(!st.sessions.lock().unwrap().contains_key(&id3));
+    }
+    #[test]
+    fn cookie_secure_default_shape() {
+        let c = session_cookie("abc", true, 3600);
+        assert_eq!(c, "wt_session=abc; Path=/; HttpOnly; SameSite=Lax; Max-Age=3600; Secure");
+        assert!(!session_cookie("abc", false, 3600).contains("Secure"));
+        assert!(clear_cookie(true).contains("Max-Age=0"));
+        std::env::remove_var("WATCHTOWER_COOKIE_SECURE");
+        assert!(cookie_secure(), "Secure is the default");
     }
 }

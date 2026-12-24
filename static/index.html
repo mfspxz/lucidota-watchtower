@@ -188,17 +188,15 @@ html,body{margin:0;padding:0;background:var(--paper-2);color:var(--ink);font-fam
 "use strict";
 /* ============ token ============ */
 const qs = new URLSearchParams(location.search);
-let TOKEN = ''; // memory only: never sessionStorage/document.cookie (row 78)
+// No token retention: master token used once to mint opaque HttpOnly session, then dropped (W-H1).
 async function setToken(t){
   // Server mints the HttpOnly cookie; JS never writes or reads it.
   const r = await fetch('/auth/session', {method:'POST', headers:{'Authorization':'Bearer '+t}});
   if (!r.ok) return false;
-  TOKEN = t;
   document.getElementById('tokenGate').classList.remove('on');
   return true;
 }
-const authHeaders = () => TOKEN ? {'Authorization':'Bearer '+TOKEN} : {};
-const withTok = u => u; // SSE authenticates via wt_token cookie; never put the token in a URL
+const withTok = u => u; // SSE authenticates via wt_session cookie; never put a token in a URL
 
 /* ============ state ============ */
 let lastId = 0, connected = false, lastEventAt = 0, editionMode = false;
@@ -258,7 +256,7 @@ function scheduleRefresh(ms){
 }
 async function loadState(){
   try{
-    const r = await fetch('/api/state', {headers: authHeaders()});
+    const r = await fetch('/api/state', {});
     if (r.status === 401){ $('tokenGate').classList.add('on'); return; }
     if (!r.ok) return;
     state = await r.json();
@@ -323,7 +321,7 @@ function agentCard(a, now){
 }
 async function loadAgentEvents(aid, holder){
   try{
-    const r = await fetch('/api/agents/'+encodeURIComponent(aid)+'/events?limit=300', {headers: authHeaders()});
+    const r = await fetch('/api/agents/'+encodeURIComponent(aid)+'/events?limit=300', {});
     if (!r.ok){ holder.textContent = 'History unavailable (HTTP '+r.status+').'; return; }
     const d = await r.json();
     holder.innerHTML = d.events.map(e => {
@@ -396,7 +394,7 @@ $('pgNext').addEventListener('click', () => goPage(1));
 $('edBtn').addEventListener('click', async () => {
   const from = parseInt($('edFrom').value||'0',10), to = parseInt($('edTo').value||'0',10);
   try{
-    const r = await fetch('/replay?from='+from+'&to='+(to||''), {headers: authHeaders()});
+    const r = await fetch('/replay?from='+from+'&to='+(to||''), {});
     if (!r.ok) return;
     const d = await r.json();
     editionMode = true;
@@ -460,11 +458,11 @@ setInterval(() => {
 }, 1000);
 
 /* ============ boot: snapshot THEN subscribe with cursor ============ */
-$('tokenBtn').addEventListener('click', async () => { await setToken($('tokenInput').value.trim()); await boot(); });
+$('tokenBtn').addEventListener('click', async () => { const v=$('tokenInput').value.trim(); $('tokenInput').value=''; await setToken(v); await boot(); });
 async function boot(){
   await loadState();
   try{
-    const r = await fetch('/replay?limit=250', {headers: authHeaders()});
+    const r = await fetch('/replay?limit=250', {});
     if (r.ok){
       const d = await r.json();
       d.events.forEach(ev => {
