@@ -8,6 +8,9 @@ Type=simple
 ExecStart=/home/hatch/workspace/watchtower/target/release/watchtower
 WorkingDirectory=/home/hatch/workspace/watchtower
 Environment=HOME=/home/hatch
+# Plain-HTTP listener, loopback by default; TLS terminates at a proxy
+# (then set WATCHTOWER_BEHIND_TLS=1). Non-loopback bind = cleartext Bearer.
+Environment=WATCHTOWER_BIND=127.0.0.1
 Restart=always
 RestartSec=2
 NoNewPrivileges=true

@@ -196,7 +196,7 @@ async function setToken(t){
   document.getElementById('tokenGate').classList.remove('on');
   return true;
 }
-const withTok = u => u; // SSE authenticates via wt_session cookie; never put a token in a URL
+const withTok = u => u; // SSE authenticates via __Host-wt_session cookie (read-only session); never put a token in a URL
 
 /* ============ state ============ */
 let lastId = 0, connected = false, lastEventAt = 0, editionMode = false;

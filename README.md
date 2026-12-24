@@ -70,14 +70,26 @@ Counter conventions: `test_result` payload `{passed: bool}` or
 | `GET /` | no (shell only — contains no data) | the newspaper |
 | `GET /health` | no | liveness |
 | `GET /events?last_id=N` | yes | SSE stream; honours `Last-Event-ID` |
-| `POST /ingest` | yes | single event or array; 200 only after durable commit; 503 on backpressure (alarm emitted) |
+| `POST /ingest` | Bearer master only (session cookie is read-only, 403) | single event or array; 200 only after durable commit; 503 on backpressure (alarm emitted) |
 | `GET /replay?from&to&limit&agent_id&kind` | yes | historical editions; no `from` ⇒ latest `limit` events |
 | `GET /api/state` | yes | snapshot: agents (projection), coverage + named gaps, counters, self-metering (latency histogram, queue, CPU/RSS), host resources |
 | `GET /api/agents/{id}/events` | yes | one agent's full event history (prompts & instructions verbatim) |
 
-Auth: `Authorization: Bearer <token>`, `wt_token` cookie, or `?token=` query
-(EventSource). Token: env `WATCHTOWER_TOKEN` or generated once into
-`data/token` (mode 0600). Public exposure (`watchtower.cutecity.cc`) is blocked
+Auth: `Authorization: Bearer <token>` = full access incl. `POST /ingest`.
+Browser login mints an opaque, server-side, expiring/revocable session in an
+HttpOnly `__Host-wt_session` cookie (Secure, Path=/, no Domain) that is
+**read-only** (GET/HEAD + logout); it cannot ingest or mint sessions.
+Query tokens and master-token cookies are refused. Token: env
+`WATCHTOWER_TOKEN` or generated once into `data/token` (mode 0600).
+
+Transport honesty: the listener is plain HTTP and never terminates TLS.
+It binds loopback by default (`WATCHTOWER_BIND` overrides, IP or IP:port).
+For HTTPS, terminate TLS at a proxy in front, keep the bind on loopback,
+and set `WATCHTOWER_BEHIND_TLS=1`. Binding non-loopback without TLS exposes
+the Bearer token in cleartext and, with the Secure cookie, browser login
+loops on LAN addresses; `WATCHTOWER_COOKIE_SECURE=0` is the explicit
+plain-HTTP opt-out (unprefixed cookie, no `__Host-` protection, loud
+startup warning). Public exposure (`watchtower.cutecity.cc`) is blocked
 on the Cloudflare connector — see COVERAGE.md.
 
 ## Operations

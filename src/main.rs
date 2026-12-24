@@ -272,11 +272,32 @@ fn bearer_token(headers: &axum::http::HeaderMap) -> Option<String> {
     headers.get("authorization")?.to_str().ok()?
         .strip_prefix("Bearer ").map(|r| r.trim().to_string())
 }
-/// Opaque session id from the wt_session cookie. The cookie never carries
-/// the master token (W-H2); old wt_token cookies are deliberately dead.
-fn session_id(headers: &axum::http::HeaderMap) -> Option<String> {
+/// Session cookie name. Secure mode uses the `__Host-` prefix (browser
+/// enforces Secure + Path=/ + no Domain, so a subdomain/co-hosted service
+/// cannot toss a shadowing cookie with a Domain attribute). The prefix is
+/// only valid with Secure, so the explicit plain-HTTP opt-out
+/// (WATCHTOWER_COOKIE_SECURE=0) falls back to the unprefixed name and loses
+/// that protection — named in the startup warning. Cookies are still
+/// port-agnostic: a same-host service on another port receives the cookie
+/// if the browser sends it there; __Host- does not change that.
+/// The cookie never carries the master token; old wt_token cookies are dead.
+fn session_cookie_name(secure: bool) -> &'static str {
+    if secure { "__Host-wt_session" } else { "wt_session" }
+}
+fn session_id(headers: &axum::http::HeaderMap, secure: bool) -> Option<String> {
     let h = headers.get("cookie")?.to_str().ok()?;
-    h.split(';').find_map(|part| part.trim().strip_prefix("wt_session=").map(str::to_string))
+    let prefix = format!("{}=", session_cookie_name(secure));
+    let mut found: Option<String> = None;
+    for part in h.split(';') {
+        if let Some(v) = part.trim().strip_prefix(&prefix) {
+            match &found {
+                // Ambiguous duplicate cookies (tossing): fail closed.
+                Some(prev) if prev != v => return None,
+                _ => found = Some(v.to_string()),
+            }
+        }
+    }
+    found
 }
 fn ct_eq(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |x, (u, v)| x | (u ^ v)) == 0
@@ -313,15 +334,37 @@ impl AppState {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum Authz { Master, SessionReadOnly, ForbiddenSession, Unauthorized }
+
+/// Authorization boundary: Bearer master = full access (incl. POST /ingest).
+/// A browser session is READ-ONLY — safe methods plus POST /auth/logout
+/// (revoking itself) — so a stolen/ridden session cookie cannot poison
+/// telemetry through /ingest or reach any other write route.
+fn authorize(st: &AppState, headers: &HeaderMap, method: &axum::http::Method, path: &str) -> Authz {
+    if bearer_token(headers).map(|p| ct_eq(&p, &st.token)).unwrap_or(false) {
+        return Authz::Master;
+    }
+    if session_id(headers, st.cookie_secure).map(|id| st.session_valid(&id)).unwrap_or(false) {
+        let read_only = *method == axum::http::Method::GET
+            || *method == axum::http::Method::HEAD
+            || (*method == axum::http::Method::POST && path == "/auth/logout");
+        return if read_only { Authz::SessionReadOnly } else { Authz::ForbiddenSession };
+    }
+    Authz::Unauthorized
+}
+
 async fn auth_mw(
     State(st): State<Arc<AppState>>,
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
-    let ok = bearer_token(req.headers()).map(|p| ct_eq(&p, &st.token)).unwrap_or(false)
-        || session_id(req.headers()).map(|id| st.session_valid(&id)).unwrap_or(false);
-    if ok { next.run(req).await } else {
-        (StatusCode::UNAUTHORIZED, Json(json!({"error": "watchtower token required"}))).into_response()
+    match authorize(&st, req.headers(), req.method(), req.uri().path()) {
+        Authz::Master | Authz::SessionReadOnly => next.run(req).await,
+        Authz::ForbiddenSession => (StatusCode::FORBIDDEN,
+            Json(json!({"error": "session is read-only; Bearer master token required for writes"}))).into_response(),
+        Authz::Unauthorized => (StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "watchtower token required"}))).into_response(),
     }
 }
 
@@ -331,32 +374,51 @@ fn cookie_secure() -> bool {
     std::env::var("WATCHTOWER_COOKIE_SECURE").map(|v| v != "0").unwrap_or(true)
 }
 fn session_cookie(id: &str, secure: bool, ttl_secs: i64) -> String {
-    let mut c = format!("wt_session={id}; Path=/; HttpOnly; SameSite=Lax; Max-Age={ttl_secs}");
+    let mut c = format!("{}={id}; Path=/; HttpOnly; SameSite=Lax; Max-Age={ttl_secs}",
+        session_cookie_name(secure));
     if secure { c.push_str("; Secure"); }
     c
 }
-fn clear_cookie(secure: bool) -> String {
-    let mut c = "wt_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0".to_string();
-    if secure { c.push_str("; Secure"); }
-    c
+/// Clear the live session cookie plus legacy/plain names, so a tossed or
+/// stale wt_session/wt_token cannot shadow the __Host- cookie later.
+fn clear_cookies(secure: bool) -> Vec<String> {
+    let mut v = vec![format!("{}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0{}",
+        session_cookie_name(secure), if secure { "; Secure" } else { "" })];
+    for legacy in ["wt_session", "wt_token"] {
+        if legacy != session_cookie_name(secure) {
+            v.push(format!("{legacy}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"));
+        }
+    }
+    v
+}
+fn cookie_headers(cookies: Vec<String>) -> HeaderMap {
+    let mut h = HeaderMap::new();
+    for c in cookies {
+        if let Ok(v) = axum::http::HeaderValue::from_str(&c) {
+            h.append(axum::http::header::SET_COOKIE, v);
+        }
+    }
+    h
 }
 
 /// Mint: Bearer master ONLY — a session cannot mint/perpetuate sessions.
 async fn auth_session(State(st): State<Arc<AppState>>, headers: HeaderMap) -> impl IntoResponse {
     if !bearer_token(&headers).map(|p| ct_eq(&p, &st.token)).unwrap_or(false) {
-        return (StatusCode::UNAUTHORIZED, [(axum::http::header::SET_COOKIE, clear_cookie(st.cookie_secure))],
+        return (StatusCode::UNAUTHORIZED, cookie_headers(clear_cookies(st.cookie_secure)),
             Json(json!({"error": "master token required to mint session"}))).into_response();
     }
     let id = st.mint_session();
-    (StatusCode::OK, [(axum::http::header::SET_COOKIE,
-        session_cookie(&id, st.cookie_secure, st.session_ttl_secs))],
+    let mut cookies = vec![session_cookie(&id, st.cookie_secure, st.session_ttl_secs)];
+    cookies.extend(clear_cookies(st.cookie_secure).into_iter().skip(1));
+    (StatusCode::OK, cookie_headers(cookies),
         Json(json!({"ok": true, "expires_in_secs": st.session_ttl_secs}))).into_response()
 }
 
 /// Revoke presented session server-side + clear cookie.
 async fn auth_logout(State(st): State<Arc<AppState>>, headers: HeaderMap) -> impl IntoResponse {
-    let revoked = session_id(&headers).map(|id| st.revoke_session(&id)).unwrap_or(false);
-    (StatusCode::OK, [(axum::http::header::SET_COOKIE, clear_cookie(st.cookie_secure))],
+    let revoked = session_id(&headers, st.cookie_secure)
+        .map(|id| st.revoke_session(&id)).unwrap_or(false);
+    (StatusCode::OK, cookie_headers(clear_cookies(st.cookie_secure)),
         Json(json!({"ok": true, "revoked": revoked})))
 }
 
@@ -1906,6 +1968,44 @@ async fn state_handler(State(st): State<Arc<AppState>>) -> impl IntoResponse {
     )
 }
 
+/// Bind address: WATCHTOWER_BIND as IP or IP:port, default loopback only.
+/// This listener is PLAIN HTTP — it never terminates TLS. Public/LAN HTTPS
+/// means a TLS-terminating proxy in front (declare WATCHTOWER_BEHIND_TLS=1)
+/// with this listener kept on loopback; binding non-loopback exposes the
+/// Bearer token (and, in insecure-cookie mode, the session) in cleartext.
+fn parse_bind(v: Option<&str>) -> Result<std::net::SocketAddr, String> {
+    match v.map(str::trim).filter(|v| !v.is_empty()) {
+        None => Ok(std::net::SocketAddr::from(([127, 0, 0, 1], PORT))),
+        Some(v) => v.parse::<std::net::SocketAddr>()
+            .or_else(|_| v.parse::<std::net::IpAddr>()
+                .map(|ip| std::net::SocketAddr::new(ip, PORT)))
+            .map_err(|_| format!("invalid WATCHTOWER_BIND {v:?}: want IP or IP:port")),
+    }
+}
+fn behind_tls() -> bool {
+    std::env::var("WATCHTOWER_BEHIND_TLS").map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false)
+}
+/// Loud, honest transport warnings for the chosen bind/cookie/TLS combo.
+fn transport_warnings(addr: std::net::SocketAddr, secure: bool, behind_tls: bool) -> Vec<String> {
+    let mut w = Vec::new();
+    if behind_tls && !addr.ip().is_loopback() {
+        w.push(format!("WATCHTOWER_BEHIND_TLS=1 but bind {addr} is non-loopback:             direct plain-HTTP access bypasses the TLS proxy and exposes Bearer/session in cleartext"));
+    }
+    if !behind_tls && !addr.ip().is_loopback() {
+        w.push(format!("plain-HTTP listener on non-loopback {addr} with no TLS:             Bearer token travels in cleartext; put a TLS proxy in front             (WATCHTOWER_BEHIND_TLS=1, loopback bind) or accept LAN exposure explicitly"));
+        if secure {
+            w.push("Secure __Host- session cookie will NOT be sent over plain-HTTP LAN                 addresses (localhost is the only exception): browser login will loop.                 Use HTTPS via proxy, localhost, or explicit WATCHTOWER_COOKIE_SECURE=0".into());
+        } else {
+            w.push("WATCHTOWER_COOKIE_SECURE=0: unprefixed session cookie in cleartext,                 no __Host- protection; LAN observers can steal/replay it until expiry/revoke".into());
+        }
+    }
+    if !secure && addr.ip().is_loopback() && !behind_tls {
+        w.push("WATCHTOWER_COOKIE_SECURE=0 on loopback: unprefixed session cookie,             no __Host- protection (acceptable only for local plain-HTTP use)".into());
+    }
+    w
+}
+
 async fn health() -> impl IntoResponse {
     (StatusCode::OK, Json(json!({"ok": true, "service": "watchtower"})))
 }
@@ -1941,12 +2041,16 @@ async fn main() {
 
     let token = resolve_token();
     let secure = cookie_secure();
-    if !secure {
-        eprintln!("watchtower: WARNING WATCHTOWER_COOKIE_SECURE=0 — session cookie sent over plain HTTP, LAN observers can steal/replay it until expiry/revoke");
+    let addr = parse_bind(std::env::var("WATCHTOWER_BIND").ok().as_deref())
+        .unwrap_or_else(|e| panic!("watchtower: {e}"));
+    let tls = behind_tls();
+    for w in transport_warnings(addr, secure, tls) {
+        eprintln!("watchtower: WARNING {w}");
     }
     let ttl: i64 = std::env::var("WATCHTOWER_SESSION_TTL_SECS").ok()
         .and_then(|v| v.parse().ok()).filter(|v| *v > 0).unwrap_or(12 * 3600);
-    eprintln!("watchtower: auth enabled (Bearer master or opaque session cookie, ttl {ttl}s, Secure={secure})");
+    eprintln!("watchtower: auth enabled (Bearer master = full access incl. /ingest;         {} session cookie = read-only, ttl {ttl}s, Secure={secure})",
+        session_cookie_name(secure));
     let state = Arc::new(AppState {
         tx,
         bcast,
@@ -1972,11 +2076,11 @@ async fn main() {
         .merge(data_routes)
         .layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024))
         .with_state(state);
-    let addr = format!("0.0.0.0:{}", PORT);
-    let listener = tokio::net::TcpListener::bind(&addr)
+    let listener = tokio::net::TcpListener::bind(addr)
         .await
         .expect("bind watchtower port");
-    eprintln!("watchtower listening on {}", addr);
+    eprintln!("watchtower listening on http://{addr} (plain HTTP listener; TLS {})",
+        if tls { "terminates at upstream proxy" } else { "not terminated here" });
     axum::serve(listener, app).await.expect("serve");
 }
 
@@ -1997,7 +2101,7 @@ mod auth_tests {
         assert_eq!(bearer_token(&h).as_deref(), Some("master"));
         let mut h = HeaderMap::new();
         h.insert("cookie", HeaderValue::from_static("wt_token=master"));
-        assert_eq!(session_id(&h), None, "old master-token cookie must be dead");
+        assert_eq!(session_id(&h, true), None, "old master-token cookie must be dead");
         assert_eq!(bearer_token(&HeaderMap::new()), None);
     }
     #[test]
@@ -2021,10 +2125,69 @@ mod auth_tests {
     #[test]
     fn cookie_secure_default_shape() {
         let c = session_cookie("abc", true, 3600);
-        assert_eq!(c, "wt_session=abc; Path=/; HttpOnly; SameSite=Lax; Max-Age=3600; Secure");
-        assert!(!session_cookie("abc", false, 3600).contains("Secure"));
-        assert!(clear_cookie(true).contains("Max-Age=0"));
+        assert_eq!(c, "__Host-wt_session=abc; Path=/; HttpOnly; SameSite=Lax; Max-Age=3600; Secure");
+        let insecure = session_cookie("abc", false, 3600);
+        assert!(insecure.starts_with("wt_session=abc;"), "__Host- requires Secure: {insecure}");
+        assert!(!insecure.contains("Secure"));
+        let clears = clear_cookies(true);
+        assert!(clears[0].starts_with("__Host-wt_session=;") && clears[0].contains("Max-Age=0"));
+        assert!(clears.iter().any(|c| c.starts_with("wt_session=;")), "legacy plain cleared");
+        assert!(clears.iter().any(|c| c.starts_with("wt_token=;")), "legacy master cookie cleared");
         std::env::remove_var("WATCHTOWER_COOKIE_SECURE");
         assert!(cookie_secure(), "Secure is the default");
+    }
+    #[test]
+    fn host_cookie_parsing_fails_closed() {
+        let mut h = HeaderMap::new();
+        h.insert("cookie", HeaderValue::from_static("wt_session=tossed; __Host-wt_session=real"));
+        assert_eq!(session_id(&h, true).as_deref(), Some("real"),
+            "secure mode ignores unprefixed tossed cookie");
+        assert_eq!(session_id(&h, false).as_deref(), Some("tossed"),
+            "insecure mode reads only the unprefixed name");
+        let mut h = HeaderMap::new();
+        h.insert("cookie", HeaderValue::from_static("__Host-wt_session=a; __Host-wt_session=b"));
+        assert_eq!(session_id(&h, true), None, "ambiguous duplicates fail closed");
+        let mut h = HeaderMap::new();
+        h.insert("cookie", HeaderValue::from_static("__Host-wt_session=a; __Host-wt_session=a"));
+        assert_eq!(session_id(&h, true).as_deref(), Some("a"));
+    }
+    #[test]
+    fn session_read_only_ingest_bearer_only() {
+        use axum::http::Method;
+        let st = state();
+        let id = st.mint_session();
+        let mut sess = HeaderMap::new();
+        sess.insert("cookie", HeaderValue::from_str(&format!("__Host-wt_session={id}")).unwrap());
+        assert_eq!(authorize(&st, &sess, &Method::GET, "/api/state"), Authz::SessionReadOnly);
+        assert_eq!(authorize(&st, &sess, &Method::GET, "/events"), Authz::SessionReadOnly);
+        assert_eq!(authorize(&st, &sess, &Method::HEAD, "/replay"), Authz::SessionReadOnly);
+        assert_eq!(authorize(&st, &sess, &Method::POST, "/ingest"), Authz::ForbiddenSession,
+            "stolen session cannot poison telemetry");
+        assert_eq!(authorize(&st, &sess, &Method::POST, "/auth/session"), Authz::ForbiddenSession);
+        assert_eq!(authorize(&st, &sess, &Method::PUT, "/api/state"), Authz::ForbiddenSession);
+        assert_eq!(authorize(&st, &sess, &Method::POST, "/auth/logout"), Authz::SessionReadOnly,
+            "session may revoke itself");
+        let mut master = HeaderMap::new();
+        master.insert("authorization", HeaderValue::from_static("Bearer master"));
+        assert_eq!(authorize(&st, &master, &Method::POST, "/ingest"), Authz::Master);
+        assert_eq!(authorize(&st, &HeaderMap::new(), &Method::POST, "/ingest"), Authz::Unauthorized);
+        assert_eq!(authorize(&st, &HeaderMap::new(), &Method::GET, "/api/state"), Authz::Unauthorized);
+    }
+    #[test]
+    fn bind_defaults_loopback_and_transport_warnings() {
+        assert_eq!(parse_bind(None).unwrap().to_string(), "127.0.0.1:8791");
+        assert_eq!(parse_bind(Some("0.0.0.0")).unwrap().to_string(), "0.0.0.0:8791");
+        assert_eq!(parse_bind(Some("127.0.0.1:9999")).unwrap().port(), 9999);
+        assert!(parse_bind(Some("not-an-ip")).is_err());
+        let lan = parse_bind(Some("0.0.0.0")).unwrap();
+        let w = transport_warnings(lan, true, false);
+        assert!(w.iter().any(|x| x.contains("cleartext")), "{w:?}");
+        assert!(w.iter().any(|x| x.contains("login will loop")), "{w:?}");
+        let w = transport_warnings(lan, false, false);
+        assert!(w.iter().any(|x| x.contains("no __Host- protection")), "{w:?}");
+        let lo = parse_bind(None).unwrap();
+        assert!(transport_warnings(lo, true, true).is_empty(), "loopback behind TLS proxy is the clean shape");
+        assert!(transport_warnings(lo, true, false).is_empty());
+        assert!(!transport_warnings(lan, true, true).is_empty(), "non-loopback bypasses proxy");
     }
 }
