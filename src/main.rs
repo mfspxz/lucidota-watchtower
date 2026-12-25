@@ -1994,9 +1994,20 @@ fn parse_bind(v: Option<&str>) -> Result<std::net::SocketAddr, String> {
             .map_err(|_| format!("invalid WATCHTOWER_BIND {v:?}: want IP or IP:port")),
     }
 }
+/// Strict like WATCHTOWER_COOKIE_SECURE: =yes/=true previously parsed
+/// silently false, so an operator who believed TLS was declared ran
+/// with plain-HTTP warnings/posture they did not choose (residual 28).
+fn behind_tls_env(v: Option<&str>) -> Result<bool, String> {
+    match v.map(str::trim) {
+        None | Some("") | Some("0") => Ok(false),
+        Some("1") => Ok(true),
+        Some(other) => Err(format!(
+            "invalid WATCHTOWER_BEHIND_TLS {other:?}: want 1 (TLS proxy in front, loopback bind) or 0/unset (plain HTTP)")),
+    }
+}
 fn behind_tls() -> bool {
-    std::env::var("WATCHTOWER_BEHIND_TLS").map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-        .unwrap_or(false)
+    behind_tls_env(std::env::var("WATCHTOWER_BEHIND_TLS").ok().as_deref())
+        .unwrap_or_else(|e| panic!("watchtower: {e}"))
 }
 /// Loud, honest transport warnings for the chosen bind/cookie/TLS combo.
 fn transport_warnings(addr: std::net::SocketAddr, secure: bool, behind_tls: bool) -> Vec<String> {
@@ -2204,6 +2215,13 @@ mod auth_tests {
         assert_eq!(parse_bind(Some("0.0.0.0")).unwrap().to_string(), "0.0.0.0:8791");
         assert_eq!(parse_bind(Some("127.0.0.1:9999")).unwrap().port(), 9999);
         assert!(parse_bind(Some("not-an-ip")).is_err());
+        assert_eq!(behind_tls_env(None), Ok(false));
+        assert_eq!(behind_tls_env(Some("0")), Ok(false));
+        assert_eq!(behind_tls_env(Some("1")), Ok(true));
+        for bad in ["yes", "true", "false", "no", "2"] {
+            assert!(behind_tls_env(Some(bad)).is_err(),
+                "BEHIND_TLS={bad} must fail loud, not silently parse false");
+        }
         let lan = parse_bind(Some("0.0.0.0")).unwrap();
         let w = transport_warnings(lan, true, false);
         assert!(w.iter().any(|x| x.contains("cleartext")), "{w:?}");
