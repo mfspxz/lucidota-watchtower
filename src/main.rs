@@ -2248,3 +2248,78 @@ mod auth_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod nim296_tests {
+    use super::*;
+    fn ev(kind: &str, agent: Option<&str>, source: Option<&str>) -> EventIn {
+        EventIn { source: source.map(|s| s.into()), kind: kind.into(),
+            agent_id: agent.map(|s| s.into()), parent_agent_id: None, task_id: None,
+            ts: None, prompt: None, prompt_completeness: None, payload: None }
+    }
+    fn tmpdb(tag: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("nim296-wt-{tag}-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        p
+    }
+    #[test]
+    fn c1_r078_wal_db_insert_and_projection() {
+        let path = tmpdb("c1");
+        let conn = open_db(&path).unwrap();
+        let mode: String = conn.query_row("PRAGMA journal_mode", [], |r| r.get(0)).unwrap();
+        assert_eq!(mode.to_lowercase(), "wal");
+        let mut last = String::new();
+        let stored = insert_event(&conn, &mut last, &ev("agent_created", Some("a1"), None), 1000).unwrap();
+        assert_eq!(stored.source, "ingest");
+        assert_eq!(stored.hash.len(), 64);
+        project(&conn, &ev("agent_created", Some("a1"), None), "ingest", 1000).unwrap();
+        let (registered, status): (i64, String) = conn.query_row(
+            "SELECT registered, status FROM agents WHERE agent_id='a1'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!((registered, status.as_str()), (1, "created"));
+        let _ = std::fs::remove_file(&path);
+    }
+    #[test]
+    fn c2_r078_ledger_source_creates_no_agent_and_hash_chains() {
+        let path = tmpdb("c2");
+        let conn = open_db(&path).unwrap();
+        let mut last = String::new();
+        let e1 = insert_event(&conn, &mut last, &ev("agent_created", Some("ghost"), Some("ledger")), 1000).unwrap();
+        project(&conn, &ev("agent_created", Some("ghost"), Some("ledger")), "ledger", 1000).unwrap();
+        let n: i64 = conn.query_row("SELECT COUNT(*) FROM agents", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 0, "ledger prose must not mint agents");
+        last = e1.hash.clone();
+        let e2 = insert_event(&conn, &mut last, &ev("task_started", Some("a2"), None), 2000).unwrap();
+        assert_ne!(e1.hash, e2.hash);
+        // Same event from genesis hashes differently than chained: chain binds order.
+        let mut genesis = String::new();
+        let e2g = insert_event(&conn, &mut genesis, &ev("task_started", Some("a2"), None), 2000).unwrap();
+        assert_ne!(e2.hash, e2g.hash);
+        let _ = std::fs::remove_file(&path);
+    }
+    #[test]
+    fn c1_r079_projection_lifecycle_transitions() {
+        // Row 79 claimed `agent_registry_projection`; actual symbol is
+        // project() — lifecycle transitions are the real surface.
+        let path = tmpdb("c1b");
+        let conn = open_db(&path).unwrap();
+        for (kind, want) in [("agent_created","created"),("task_started","running"),
+                             ("task_blocked","blocked"),("task_completed","completed")] {
+            project(&conn, &ev(kind, Some("a1"), None), "ingest", 1000).unwrap();
+            let status: String = conn.query_row(
+                "SELECT status FROM agents WHERE agent_id='a1'", [], |r| r.get(0)).unwrap();
+            assert_eq!(status, want, "{kind}");
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+    #[test]
+    fn c2_r079_anonymous_and_empty_agent_create_no_row() {
+        let path = tmpdb("c2b");
+        let conn = open_db(&path).unwrap();
+        project(&conn, &ev("agent_created", None, None), "ingest", 1000).unwrap();
+        project(&conn, &ev("agent_created", Some(""), None), "ingest", 1000).unwrap();
+        project(&conn, &ev("agent_created", Some("x"), Some("blog")), "blog", 1000).unwrap();
+        let n: i64 = conn.query_row("SELECT COUNT(*) FROM agents", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 0);
+        let _ = std::fs::remove_file(&path);
+    }
+}
